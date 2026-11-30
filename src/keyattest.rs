@@ -172,6 +172,12 @@ pub struct ChainDetails {
     /// `attestationSecurityLevel` from the KeyDescription, Software included;
     /// `None` for a value outside 0–2.
     pub attestation_security_level: Option<SecurityLevel>,
+    /// `attestationVersion` from the KeyDescription: the KeyMint/Keymaster
+    /// version of the implementation that signed the leaf, e.g. `200` for
+    /// KeyMint 2 (Android 13), `3` or `4` for Keymaster 4.x. It follows the
+    /// vendor implementation, so it usually stays at the device's launch
+    /// release when the OS is updated, unlike `os_version`.
+    pub attestation_version: i64,
     /// `osVersion [705]` from `teeEnforced`, e.g. `160000` for Android 16.
     pub os_version: Option<u32>,
     /// `osPatchLevel [706]` from `teeEnforced`, `YYYYMM`.
@@ -610,6 +616,7 @@ fn chain_details(certs: &[Certificate], top_is_root: bool, kd: &KeyDescription) 
             .map(|c| serial_hex(c.tbs_certificate.serial_number.as_bytes())),
         attestation_cert_issuer: attestation_cert.map(|c| c.tbs_certificate.issuer.to_string()),
         attestation_security_level: security_level_of(kd.security_level, true).ok(),
+        attestation_version: kd.version,
         os_version: kd.os_version,
         os_patch_level: kd.os_patch_level,
         vendor_patch_level: kd.vendor_patch_level,

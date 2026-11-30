@@ -4,6 +4,18 @@ All notable changes to `octet-attest-verify` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [2.7.1] - 2026-11-27
+
+### Added
+- **`ChainDetails::attestation_version`**: `attestationVersion` from the
+  KeyDescription, the KeyMint/Keymaster version of the implementation that
+  signed the leaf (`200` for KeyMint 2, Android 13; `3` or `4` for
+  Keymaster 4.x). It follows the vendor implementation, so it usually stays at
+  the device's launch release after OS updates, unlike `os_version`. Like the
+  other details, it is also returned with a refusal.
+- Python binding 0.3.1: `attestation_version` in the
+  `verify_key_attestation_details` dict and in `AttestationError.details`.
+
 ## [2.7.0] - 2026-11-27
 
 Additive: what a verified Android key-attestation chain says, for a caller

@@ -196,7 +196,9 @@ fn revocation_applies_without_the_boot_requirement() {
 /// levels were checked against `openssl asn1parse` of each leaf's extension;
 /// the serial and issuer are `chain[1]`'s as `openssl x509` prints them. The
 /// Sony chain is a factory keybox (`serialNumber=` intermediates under the RSA
-/// root); the Pixels are RKP (`Droid CA2` under either root).
+/// root); the Pixels are RKP (`Droid CA2` under either root). The Sony phone
+/// launched on Android 11 and runs 13: its attestationVersion is still 3
+/// (Keymaster 4), while its osVersion says 13.
 #[test]
 fn chain_details_of_the_genuine_chains() {
     struct Want {
@@ -204,6 +206,7 @@ fn chain_details_of_the_genuine_chains() {
         serial: &'static str,
         issuer: &'static str,
         level: SecurityLevel,
+        attestation_version: i64,
         os: u32,
         os_patch: u32,
         patch: u32, // vendor and boot patch levels (equal on these devices)
@@ -212,14 +215,14 @@ fn chain_details_of_the_genuine_chains() {
     let verified = RootOfTrust { device_locked: true, verified_boot_state: VerifiedBootState::Verified };
     let wants = [
         Want { provisioning: Provisioning::Factory, serial: "16580768335559031605", issuer: "SERIALNUMBER=87f4514475ba0a2b",
-               level: SecurityLevel::TrustedEnvironment, os: 130000, os_patch: 202307, patch: 20230701, rot: verified },
+               level: SecurityLevel::TrustedEnvironment, attestation_version: 3, os: 130000, os_patch: 202307, patch: 20230701, rot: verified },
         Want { provisioning: Provisioning::RemotelyProvisioned, serial: "4f47dffaecc3f58346fb7815514e0dcc", issuer: "CN=Droid CA3,O=Google LLC",
-               level: SecurityLevel::TrustedEnvironment, os: 140000, os_patch: 202408, patch: 20240805,
+               level: SecurityLevel::TrustedEnvironment, attestation_version: 300, os: 140000, os_patch: 202408, patch: 20240805,
                rot: RootOfTrust { device_locked: false, verified_boot_state: VerifiedBootState::Unverified } },
         Want { provisioning: Provisioning::RemotelyProvisioned, serial: "65d2949536924da695f5ae1eb290cd4d", issuer: "CN=Droid CA3,O=Google LLC",
-               level: SecurityLevel::StrongBox, os: 160000, os_patch: 202511, patch: 20251105, rot: verified },
+               level: SecurityLevel::StrongBox, attestation_version: 300, os: 160000, os_patch: 202511, patch: 20251105, rot: verified },
         Want { provisioning: Provisioning::RemotelyProvisioned, serial: "2c85cdc15c3042f25698906669c35137", issuer: "CN=Droid CA3,O=Google LLC",
-               level: SecurityLevel::TrustedEnvironment, os: 160000, os_patch: 202602, patch: 20260205, rot: verified },
+               level: SecurityLevel::TrustedEnvironment, attestation_version: 400, os: 160000, os_patch: 202602, patch: 20260205, rot: verified },
     ];
     for ((sub, files, now), want) in CORPUS.iter().zip(&wants) {
         let Some(chain) = read_chain(sub, files) else { continue };
@@ -234,6 +237,8 @@ fn chain_details_of_the_genuine_chains() {
         assert_eq!(d.attestation_cert_serial.as_deref(), Some(want.serial), "{sub}: serial");
         assert_eq!(d.attestation_cert_issuer.as_deref(), Some(want.issuer), "{sub}: issuer");
         assert_eq!(d.attestation_security_level, Some(want.level), "{sub}: security level");
+        assert_eq!(d.attestation_version, want.attestation_version, "{sub}: attestationVersion");
+        assert_eq!(d.attestation_version, att.attestation_version, "{sub}: same version as the result");
         assert_eq!(d.os_version, Some(want.os), "{sub}: osVersion");
         assert_eq!(d.os_patch_level, Some(want.os_patch), "{sub}: osPatchLevel");
         assert_eq!(d.vendor_patch_level, Some(want.patch), "{sub}: vendorPatchLevel");
@@ -257,7 +262,9 @@ fn refused_chains_carry_their_details() {
     bootstrap.require_verified_boot = true;
     let r = verify_key_attestation_report(&chain, now, &bootstrap);
     assert_eq!(r.result.as_ref().err(), Some(&AttestError::AttestationUnverifiedBoot));
-    let rot = r.details.expect("details on a boot refusal").root_of_trust.expect("root of trust");
+    let d = r.details.expect("details on a boot refusal");
+    assert_eq!(d.attestation_version, 300);
+    let rot = d.root_of_trust.expect("root of trust");
     assert_eq!(rot, RootOfTrust { device_locked: false, verified_boot_state: VerifiedBootState::Unverified });
 
     let serial = x509_serial(&chain[1]);
