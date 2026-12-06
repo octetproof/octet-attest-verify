@@ -51,7 +51,7 @@ thiserror = "2"         # typed verification errors
 # RSA PKCS#1 v1.5 verification for the long-standing RSA-4096 Google root and
 # any RSA link in an Android attestation chain. The only RSA dependency in the
 # crate, hence feature-gated.
-rsa = { version = "0.9", optional = true }
+rsa = { version = "0.10", optional = true }
 
 # --- shared config (feature = "config") + Play Integrity (feature = "playintegrity") ---
 serde = { version = "1", features = ["derive"], optional = true }
