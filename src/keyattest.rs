@@ -16,7 +16,7 @@
 //! The crate stays **fully offline** and does no network I/O. Revocation is still
 //! honoured on the bootstrap path, but the crate does not fetch Google's status
 //! list itself: the caller (which has network + a cache) fetches
-//! `android.googleapis.com/attestkey/v1/status` and passes the revoked serials in
+//! `https://android.googleapis.com/attestation/status` and passes the revoked serials in
 //! via [`AttestMode::Bootstrap`]; the crate extracts each chain cert's serial and
 //! rejects a match. This keeps the verifier deterministic and testable, and leaves
 //! the fetch / cache / fail-closed-on-fetch-failure policy with the caller.
@@ -100,7 +100,8 @@ pub enum AttestMode<'a> {
     /// revocation check against `revoked_serials`.
     Bootstrap {
         /// Certificate serial numbers the caller has determined are revoked, from
-        /// Google's `attestkey/v1/status`. Raw big-endian INTEGER value bytes;
+        /// Google's `https://android.googleapis.com/attestation/status`, whose
+        /// `entries` keys are the serials in hex. Raw big-endian INTEGER value bytes;
         /// leading zeroes are ignored on both sides when comparing. The crate does
         /// **not** fetch or cache — the caller owns the fetch, TTL cache, and the
         /// fail-closed-on-fetch-failure policy. Empty ⇒ nothing revoked.
@@ -679,16 +680,17 @@ fn verify_signed_by(subject: &Certificate, issuer: &Certificate) -> Result<()> {
 /// RSA PKCS#1 v1.5 verify over SHA-256/384, issuer key from its SPKI.
 fn verify_rsa(spki: &SubjectPublicKeyInfoOwned, tbs: &[u8], sig: &[u8], sha384: bool) -> Result<()> {
     use rsa::pkcs8::DecodePublicKey;
-    use rsa::{Pkcs1v15Sign, RsaPublicKey};
+    use rsa::sha2::{Digest as _, Sha256 as RsaSha256, Sha384 as RsaSha384};
+    use rsa::{Pkcs1v15Sign, PublicKey};
     let spki_der = spki
         .to_der()
         .map_err(|e| AttestError::MalformedCertChain(format!("issuer spki der: {e}")))?;
-    let key = RsaPublicKey::from_public_key_der(&spki_der)
+    let key = PublicKey::from_public_key_der(&spki_der)
         .map_err(|e| AttestError::MalformedCertChain(format!("issuer RSA key: {e}")))?;
     let ok = if sha384 {
-        key.verify(Pkcs1v15Sign::new::<Sha384>(), &Sha384::digest(tbs), sig)
+        key.verify(Pkcs1v15Sign::new::<RsaSha384>(), &RsaSha384::digest(tbs), sig)
     } else {
-        key.verify(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(tbs), sig)
+        key.verify(Pkcs1v15Sign::new::<RsaSha256>(), &RsaSha256::digest(tbs), sig)
     };
     ok.map_err(|_| AttestError::KeyAttestNotAnchored)
 }

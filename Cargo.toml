@@ -1,6 +1,6 @@
 [package]
 name = "octet-attest-verify"
-version = "2.7.1"
+version = "2.8.0"
 edition = "2021"
 description = "Offline verification of mobile device-attestation evidence carried on an Octet LocationProof: Apple App Attest (attestation object + assertion, against Apple's static root), Android hardware key-attestation chain validation (to embedded Google roots), and a Google Play Integrity decode helper. No device-side secret or proof-creation logic."
 repository = "https://github.com/octetproof/octet-attest-verify"
@@ -32,9 +32,8 @@ playintegrity = ["dep:serde", "dep:serde_json", "dep:base64"]
 config = ["dep:serde", "dep:toml"]
 # Offline Android hardware key-attestation validation (chain → Google root,
 # KeyDescription extension). Pulls the crate's only RSA dependency, so it is
-# off by default; the App Attest core stays lean. `sha2/oid` supplies the
-# digest OIDs PKCS#1 v1.5 verification needs.
-keyattest = ["dep:rsa", "sha2/oid"]
+# off by default; the App Attest core stays lean.
+keyattest = ["dep:rsa"]
 
 [dependencies]
 # --- offline App Attest core (default) ---
@@ -50,8 +49,10 @@ thiserror = "2"         # typed verification errors
 # --- Android key attestation (feature = "keyattest") ---
 # RSA PKCS#1 v1.5 verification for the long-standing RSA-4096 Google root and
 # any RSA link in an Android attestation chain. The only RSA dependency in the
-# crate, hence feature-gated.
-rsa = { version = "0.9", optional = true }
+# crate, hence feature-gated. Verify-only: no `getrandom`, so no RNG is pulled
+# in (and wasm32 builds need no JS shim). PKCS#1 v1.5 hashes use rsa's own
+# re-exported sha2, whose digests carry the OIDs the padding needs.
+rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 
 # --- shared config (feature = "config") + Play Integrity (feature = "playintegrity") ---
 serde = { version = "1", features = ["derive"], optional = true }

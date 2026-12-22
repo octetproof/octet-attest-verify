@@ -116,7 +116,7 @@ pub enum AttestError {
     AttestationBootloaderUnlocked,
 
     /// Bootstrap only: a certificate in the attestation chain is on the caller-
-    /// supplied revocation list (Google `attestkey/v1/status`).
+    /// supplied revocation list (Google's `android.googleapis.com/attestation/status`).
     #[error("attestation key is revoked (bootstrap)")]
     AttestationRevoked,
 }

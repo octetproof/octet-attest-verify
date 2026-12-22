@@ -4,6 +4,29 @@ All notable changes to `octet-attest-verify` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [2.8.0] - 2026-12-22
+
+The Android chain check now uses `rsa` 0.10. Verification results are the
+same for every chain in the test corpus; the Rust API is unchanged.
+
+### Changed
+- **`rsa` 0.9 → 0.10** (feature `keyattest`), so nothing depending on this
+  crate pulls `rsa` 0.9 any more. `rsa` 0.9 carries the Marvin timing advisory
+  (GHSA-c38w-74pg-36hr), which concerns private-key operations; this crate
+  only verifies signatures with public keys, so it was not exploitable here.
+  `rsa` is now built verify-only (no `getrandom`).
+- An RSA issuer key in a chain must be 1024 to 8192 bits. `rsa` 0.9 accepted
+  up to 4096 bits with no lower limit. Google's RSA root is 4096 bits.
+- Minimum Rust version is now 1.87, the version `rsa` 0.10 requires.
+- Python binding 0.3.2: rebuilt on `rsa` 0.10; API unchanged.
+- The wasm binding's bytes change with the new dependency, so a pinned
+  `.wasm` SHA-256 must be updated when moving to this release.
+
+### Fixed
+- Docs: Google's revocation list is at
+  `https://android.googleapis.com/attestation/status`; the docs named a path
+  that does not exist.
+
 ## [2.7.1] - 2026-11-27
 
 ### Added
