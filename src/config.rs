@@ -20,6 +20,10 @@
 //! # Path to the service-account JSON used to decode tokens. NEVER commit this
 //! # file — keep it local and reference it by path.
 //! service_account_json = "/secrets/play-integrity-sa.json"
+//!
+//! [algorithms]                      # optional; the default accepts everything
+//! # accept = ["ecdsa-p256-sha256", "ecdsa-p384-sha384"]   # only these
+//! deny     = ["rsa-pkcs1v15-sha384"]                     # never these
 //! ```
 
 use serde::Deserialize;
@@ -34,6 +38,22 @@ pub struct Config {
     /// Android Play Integrity settings. Optional so an iOS-only integrator can
     /// omit it.
     pub play_integrity: Option<PlayIntegrityConfig>,
+    /// Accepted signature algorithms. Optional; read it with
+    /// [`Config::alg_policy`].
+    pub algorithms: Option<AlgorithmsConfig>,
+}
+
+/// The `[algorithms]` section: names from [`crate::sigalg::SigAlg::name`].
+/// Unknown keys and unknown names are errors when the file is loaded.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlgorithmsConfig {
+    /// Accept only these. Unset accepts every algorithm not denied; an empty
+    /// list is an error.
+    pub accept: Option<Vec<String>>,
+    /// Never accept these.
+    #[serde(default)]
+    pub deny: Vec<String>,
 }
 
 /// Expected iOS app identity + environment.
@@ -95,7 +115,19 @@ impl Config {
 
     /// Parse the config from a TOML string.
     pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
-        toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))
+        let cfg: Config = toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        cfg.alg_policy()?;
+        Ok(cfg)
+    }
+
+    /// The [`AlgPolicy`](crate::sigalg::AlgPolicy) from the `[algorithms]`
+    /// section; the default (everything accepted) when there is none.
+    pub fn alg_policy(&self) -> Result<crate::sigalg::AlgPolicy, ConfigError> {
+        match &self.algorithms {
+            None => Ok(crate::sigalg::AlgPolicy::default()),
+            Some(a) => crate::sigalg::AlgPolicy::from_names(a.accept.as_deref(), &a.deny)
+                .map_err(|e| ConfigError::Parse(format!("[algorithms]: {e}"))),
+        }
     }
 
     /// The expected [`AppId`](crate::appattest::AppId) hash from the
@@ -164,6 +196,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.app_attest.unwrap().environment, Environment::Any);
+    }
+
+    #[test]
+    fn algorithms_section_builds_the_policy() {
+        use crate::sigalg::SigAlg;
+        let none = Config::from_toml_str("[app_attest]\nteam_id=\"T\"\nbundle_id=\"b\"\n").unwrap();
+        assert!(none.alg_policy().unwrap().is_default());
+
+        let cfg = Config::from_toml_str(
+            "[algorithms]\naccept = [\"ecdsa-p256-sha256\", \"ecdsa-p384-sha384\"]\ndeny = [\"ecdsa-p384-sha384\"]\n",
+        )
+        .unwrap();
+        let p = cfg.alg_policy().unwrap();
+        assert!(p.allows(SigAlg::EcdsaP256Sha256));
+        assert!(!p.allows(SigAlg::EcdsaP384Sha384));
+        assert!(!p.allows(SigAlg::RsaPkcs1v15Sha256));
+    }
+
+    #[test]
+    fn algorithms_section_fails_closed() {
+        for bad in [
+            "[algorithms]\ndeny = [\"rsa\"]\n",
+            "[algorithms]\naccept = []\n",
+            "[algorithms]\ndenied = [\"ed25519\"]\n",
+        ] {
+            assert!(Config::from_toml_str(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

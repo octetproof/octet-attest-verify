@@ -300,3 +300,31 @@ fn hex(s: &[u8]) -> Vec<u8> {
     }
     s.chunks(2).map(|c| (nib(c[0]) << 4) | nib(c[1])).collect()
 }
+
+/// Every verified chain reports the algorithm of each signature on its way to
+/// the pinned root, leaf first, so a caller can apply an `AlgPolicy`. Pinned for
+/// the real corpus: both Google roots (RSA and EC), a factory keybox and RKP.
+#[test]
+fn chains_report_their_signature_algorithms() {
+    use octet_attest_verify::sigalg::{AlgPolicy, SigAlg::*};
+    let four = &["cert0.der", "cert1.der", "cert2.der", "cert3.der"][..];
+    let cases: &[(&str, &[&str], u64, &[octet_attest_verify::sigalg::SigAlg])] = &[
+        ("real/sony_xperia10iii_sdk33_tee_ec", &["cert0.der", "cert1.der", "cert2.der"], 1_700_000_000,
+         &[EcdsaP256Sha256, EcdsaP384Sha256, RsaPkcs1v15Sha256]),
+        ("real/akita_sdk34_tee_ec", four, 1_727_237_961,
+         &[EcdsaP256Sha256, EcdsaP256Sha256, EcdsaP384Sha384, RsaPkcs1v15Sha256]),
+        ("real/caiman_sdk36_sb_ec_rkp", four, 1_759_173_116,
+         &[EcdsaP256Sha256, EcdsaP256Sha256, EcdsaP384Sha384, RsaPkcs1v15Sha256]),
+        ("real/tegu_sdk36_tee_ec_2026root", four, 1_772_324_168,
+         &[EcdsaP256Sha256, EcdsaP256Sha256, EcdsaP384Sha384, EcdsaP384Sha384]),
+    ];
+    let no_rsa = AlgPolicy::from_names(None::<&[&str]>, &["rsa-pkcs1v15-sha256"]).unwrap();
+    for (sub, files, now, want) in cases {
+        let Some(chain) = read_chain(sub, files) else { continue };
+        let r = verify_key_attestation_report(&chain, *now, &no_challenge(&[]));
+        let got = r.details.expect("verified chain has details").signature_algorithms;
+        assert_eq!(&got[..], *want, "{sub}");
+        let rsa_anchored = want.contains(&RsaPkcs1v15Sha256);
+        assert_eq!(no_rsa.first_refused(&got).is_some(), rsa_anchored, "{sub}");
+    }
+}

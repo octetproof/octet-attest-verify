@@ -27,6 +27,7 @@
 //! and consults the revocation list.
 
 use crate::error::{AttestError, Result};
+use crate::sigalg::SigAlg;
 use sha2::{Digest, Sha256, Sha384};
 use x509_cert::der::{Decode, Encode};
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
@@ -192,6 +193,12 @@ pub struct ChainDetails {
     pub root_of_trust: Option<RootOfTrust>,
     /// The leaf device key, SEC1-encoded, when it is a valid P-256 key.
     pub leaf_pubkey_sec1: Option<Vec<u8>>,
+    /// The algorithm of each signature checked on the way to the pinned root,
+    /// from the leaf's up: one per certificate link, plus the root's signature
+    /// over the top certificate when the chain stops below the root. Apply an
+    /// [`AlgPolicy`](crate::sigalg::AlgPolicy) to these with
+    /// [`AlgPolicy::first_refused`](crate::sigalg::AlgPolicy::first_refused).
+    pub signature_algorithms: Vec<SigAlg>,
 }
 
 /// The outcome of [`verify_key_attestation_report`]: the same result as
@@ -442,25 +449,27 @@ fn verify_chain(
     //    The complementary half — the leaf (certs[0]) MUST carry the extension —
     //    is enforced by parse_key_description below, which errors if it is
     //    absent.
+    let mut algorithms = Vec::with_capacity(certs.len());
     for pair in certs.windows(2) {
         let subject = &pair[0];
         let issuer = &pair[1];
         if has_key_attestation_extension(issuer) {
             return Err(AttestError::KeyAttestChainExtension);
         }
-        verify_signed_by(subject, issuer)?;
+        algorithms.push(verify_signed_by(subject, issuer)?);
     }
 
     // 3. Anchor: the top of the supplied chain must be, or be signed by, a pinned
     //    Google root.
-    let top_is_root = anchor_to_google_root(certs.last().expect("non-empty"))?;
+    let (top_is_root, root_alg) = anchor_to_google_root(certs.last().expect("non-empty"))?;
+    algorithms.extend(root_alg);
 
     // 4. Leaf: the attestation challenge and security level live in its extension.
     let leaf = &certs[0];
     let kd = parse_key_description(leaf)?;
 
     // The chain itself is verified: record what it says before any policy check.
-    *details = Some(chain_details(&certs, top_is_root, &kd));
+    *details = Some(chain_details(&certs, top_is_root, &kd, algorithms));
     if let Some(expected_challenge) = opts.expected_challenge {
         if kd.challenge != expected_challenge {
             return Err(AttestError::AttestChallengeMismatch);
@@ -578,8 +587,8 @@ fn has_key_attestation_extension(cert: &Certificate) -> bool {
 }
 
 /// Returns whether `top` is itself the pinned root (`true`) or is signed by one
-/// (`false`).
-fn anchor_to_google_root(top: &Certificate) -> Result<bool> {
+/// (`false`, with the algorithm of the root's signature).
+fn anchor_to_google_root(top: &Certificate) -> Result<(bool, Option<SigAlg>)> {
     let top_der = top
         .to_der()
         .map_err(|e| AttestError::MalformedCertChain(format!("top cert der: {e}")))?;
@@ -588,21 +597,26 @@ fn anchor_to_google_root(top: &Certificate) -> Result<bool> {
 
     // Case 1: the chain already ends at a pinned root.
     if roots.iter().any(|(_, fp)| *fp == top_fp) {
-        return Ok(true);
+        return Ok((true, None));
     }
     // Case 2: the top intermediate is signed by a pinned root.
     for (root, _) in &roots {
-        if root.tbs_certificate.subject == top.tbs_certificate.issuer
-            && verify_signed_by(top, root).is_ok()
-        {
-            return Ok(false);
+        if root.tbs_certificate.subject == top.tbs_certificate.issuer {
+            if let Ok(alg) = verify_signed_by(top, root) {
+                return Ok((false, Some(alg)));
+            }
         }
     }
     Err(AttestError::KeyAttestNotAnchored)
 }
 
 /// The [`ChainDetails`] of a chain that has verified up to the policy checks.
-fn chain_details(certs: &[Certificate], top_is_root: bool, kd: &KeyDescription) -> ChainDetails {
+fn chain_details(
+    certs: &[Certificate],
+    top_is_root: bool,
+    kd: &KeyDescription,
+    signature_algorithms: Vec<SigAlg>,
+) -> ChainDetails {
     // The certificate the pinned root issued: the top one, or the one below a
     // root that the chain includes.
     let under_root = if top_is_root { certs.len().checked_sub(2) } else { Some(certs.len() - 1) };
@@ -624,6 +638,7 @@ fn chain_details(certs: &[Certificate], top_is_root: bool, kd: &KeyDescription) 
         boot_patch_level: kd.boot_patch_level,
         root_of_trust: kd.root_of_trust,
         leaf_pubkey_sec1: leaf_sec1_p256(&certs[0]).ok(),
+        signature_algorithms,
     }
 }
 
@@ -652,10 +667,11 @@ fn serial_hex(bytes: &[u8]) -> String {
     }
 }
 
-/// Verify `subject`'s signature was produced by `issuer`'s public key. Dispatches
-/// on the subject's `signatureAlgorithm` (RSA-PKCS#1 v1.5 or ECDSA, SHA-256/384)
-/// and, for ECDSA, on the issuer key's named curve (P-256 or P-384).
-fn verify_signed_by(subject: &Certificate, issuer: &Certificate) -> Result<()> {
+/// Verify `subject`'s signature was produced by `issuer`'s public key, and
+/// return its algorithm: the digest from the subject's `signatureAlgorithm`
+/// (RSA-PKCS#1 v1.5 or ECDSA, SHA-256/384) and, for ECDSA, the curve of the
+/// issuer key (P-256 or P-384). Anything else is refused.
+fn verify_signed_by(subject: &Certificate, issuer: &Certificate) -> Result<SigAlg> {
     let tbs = subject
         .tbs_certificate
         .to_der()
@@ -665,12 +681,36 @@ fn verify_signed_by(subject: &Certificate, issuer: &Certificate) -> Result<()> {
         .as_bytes()
         .ok_or_else(|| AttestError::MalformedCertChain("signature not octet-aligned".into()))?;
     let spki = &issuer.tbs_certificate.subject_public_key_info;
-    let alg = subject.signature_algorithm.oid.to_string();
-    match alg.as_str() {
-        RSA_SHA256_OID => verify_rsa(spki, &tbs, sig, false),
-        RSA_SHA384_OID => verify_rsa(spki, &tbs, sig, true),
-        ECDSA_SHA256_OID => verify_ecdsa(spki, &tbs, sig, false),
-        ECDSA_SHA384_OID => verify_ecdsa(spki, &tbs, sig, true),
+    let alg = link_algorithm(subject, spki)?;
+    match alg {
+        SigAlg::RsaPkcs1v15Sha256 => verify_rsa(spki, &tbs, sig, false),
+        SigAlg::RsaPkcs1v15Sha384 => verify_rsa(spki, &tbs, sig, true),
+        SigAlg::EcdsaP256Sha256 | SigAlg::EcdsaP384Sha256 => verify_ecdsa(spki, &tbs, sig, false),
+        SigAlg::EcdsaP256Sha384 | SigAlg::EcdsaP384Sha384 => verify_ecdsa(spki, &tbs, sig, true),
+        other => Err(AttestError::MalformedCertChain(format!(
+            "unsupported chain signature algorithm {other}"
+        ))),
+    }?;
+    Ok(alg)
+}
+
+/// The [`SigAlg`] of `subject`'s signature under the issuer key `spki`: the
+/// digest from the subject's `signatureAlgorithm`, the curve from the issuer
+/// key (ECDSA only).
+fn link_algorithm(subject: &Certificate, spki: &SubjectPublicKeyInfoOwned) -> Result<SigAlg> {
+    let ec = |sha384: bool| -> Result<SigAlg> {
+        Ok(match (ec_curve_oid(spki)?, sha384) {
+            (EcCurve::P256, false) => SigAlg::EcdsaP256Sha256,
+            (EcCurve::P256, true) => SigAlg::EcdsaP256Sha384,
+            (EcCurve::P384, false) => SigAlg::EcdsaP384Sha256,
+            (EcCurve::P384, true) => SigAlg::EcdsaP384Sha384,
+        })
+    };
+    match subject.signature_algorithm.oid.to_string().as_str() {
+        RSA_SHA256_OID => Ok(SigAlg::RsaPkcs1v15Sha256),
+        RSA_SHA384_OID => Ok(SigAlg::RsaPkcs1v15Sha384),
+        ECDSA_SHA256_OID => ec(false),
+        ECDSA_SHA384_OID => ec(true),
         other => Err(AttestError::MalformedCertChain(format!(
             "unsupported chain signature algorithm {other}"
         ))),

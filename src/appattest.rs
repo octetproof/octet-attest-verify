@@ -265,6 +265,17 @@ fn parse_attestation_object(cbor: &[u8]) -> Result<AttestationObject> {
     Ok(AttestationObject { auth_data, x5c })
 }
 
+/// The signature algorithms an App Attest verification may check: the Apple
+/// chain's P-384 links (SHA-384 for the intermediate, SHA-256 for the
+/// credential certificate) and the device key's P-256 signatures (assertion,
+/// device attestation, bridge). Nothing else is accepted on this path, so a
+/// [`crate::sigalg::AlgPolicy`] that refuses any of these refuses App Attest.
+pub const APP_ATTEST_ALGORITHMS: &[crate::sigalg::SigAlg] = &[
+    crate::sigalg::SigAlg::EcdsaP384Sha384,
+    crate::sigalg::SigAlg::EcdsaP384Sha256,
+    crate::sigalg::SigAlg::EcdsaP256Sha256,
+];
+
 // --- X.509 chain ---
 
 fn p384_key_from_cert(cert: &Certificate) -> Result<p384::ecdsa::VerifyingKey> {

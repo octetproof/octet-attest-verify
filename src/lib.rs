@@ -16,6 +16,9 @@
 //! * [`bridge`] — the app-to-web bridge signature: the device key's signature
 //!   over a web page's report, made through a native WebView bridge.
 //!
+//! * [`sigalg`] — the signature algorithms the Octet verifiers check, by one
+//!   set of stable names, and an accept/deny [`sigalg::AlgPolicy`] over them.
+//!
 //! * [`playintegrity`] (feature `playintegrity`) — a **Google Play Integrity**
 //!   decode helper. Unlike App Attest, Play Integrity tokens cannot be verified
 //!   offline: decoding is bound to a Google Play Console project. This layer is
@@ -40,6 +43,7 @@ pub mod appattest;
 pub mod bridge;
 pub mod error;
 pub mod root;
+pub mod sigalg;
 
 #[cfg(feature = "keyattest")]
 pub mod keyattest;

@@ -4,6 +4,31 @@ All notable changes to `octet-attest-verify` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [2.9.0] - 2026-12-23
+
+Signature algorithms by name, and a policy over them. Additive: verification
+results do not change.
+
+### Added
+- **`sigalg`**: `SigAlg`, the signature algorithms the Octet verifiers check, each
+  with a stable name (`ecdsa-p256-sha256`, `ecdsa-p256-sha384`,
+  `ecdsa-p384-sha256`, `ecdsa-p384-sha384`, `rsa-pkcs1v15-sha256`,
+  `rsa-pkcs1v15-sha384`, `ed25519`), and `AlgPolicy`, an accept/deny policy over
+  them. The default policy accepts everything. Unknown names and an empty accept
+  list are errors.
+- **`ChainDetails::signature_algorithms`**: the algorithm of each signature in a
+  verified Android chain, leaf first, up to the pinned root. Chain verification
+  now picks its verifier through `SigAlg`; the accepted set is unchanged.
+- **`appattest::APP_ATTEST_ALGORITHMS`**: the algorithms App Attest verification
+  may check.
+- **`[algorithms]`** in the config file (`accept`, `deny`) and
+  `Config::alg_policy`. An unknown key or name fails the load.
+- Python binding 0.3.3: `signature_algorithms` (names) in the
+  `verify_key_attestation_details` dict and in `AttestationError.details`.
+
+### Changed
+- `config::Config` has a new field, `algorithms`.
+
 ## [2.8.0] - 2026-12-22
 
 The Android chain check now uses `rsa` 0.10. Verification results are the
