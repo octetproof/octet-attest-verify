@@ -266,6 +266,116 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// Parse one presented certificate. Every certificate must be strict DER, with
+/// one exception for the leaf ([`canonical_critical_flags`]).
+fn parse_chain_cert(der: &[u8], is_leaf: bool) -> Result<Certificate> {
+    let malformed =
+        |e: x509_cert::der::Error| AttestError::MalformedCertChain(format!("cert parse: {e}"));
+    match Certificate::from_der(der) {
+        Ok(c) => Ok(c),
+        Err(e) if is_leaf => match canonical_critical_flags(der) {
+            Some(fixed) => Certificate::from_der(&fixed).map_err(malformed),
+            None => Err(malformed(e)),
+        },
+        Err(e) => Err(malformed(e)),
+    }
+}
+
+/// The leaf with any extension `critical` flag rewritten to DER's `0xFF`, when
+/// one is encoded as another non-zero byte (BER TRUE); `None` when there is
+/// nothing to rewrite or the bytes are not shaped like a certificate.
+///
+/// Some devices' KeyMint writes the leaf's `critical` flag as `0x01` (seen on a
+/// StrongBox leaf, Key Usage extension). BER reads any non-zero byte as TRUE,
+/// so the meaning is not in doubt, but strict DER refuses the whole chain. The
+/// leaf is the one certificate the device generates itself, so only the leaf
+/// gets this, and only for this flag: issuers, the attestation extension and
+/// everything else stay strict DER. The rewrite keeps every length and offset,
+/// and the signature is still checked over the bytes as presented
+/// ([`signed_bytes`]), so a flag the device did not sign cannot get through.
+pub fn canonical_critical_flags(der: &[u8]) -> Option<Vec<u8>> {
+    let (cert_start, cert_end) = constructed(der, 0, der.len(), 0x30)?;
+    if cert_end != der.len() {
+        return None;
+    }
+    let (tbs_start, tbs_end) = constructed(der, cert_start, cert_end, 0x30)?;
+    let mut pos = tbs_start;
+    let mut flags = Vec::new();
+    while pos < tbs_end {
+        let (tag, hdr, len) = tlv(&der[pos..tbs_end])?;
+        if tag == 0xa3 {
+            // [3] EXPLICIT Extensions ::= SEQUENCE OF Extension
+            let (exts_start, exts_end) = constructed(der, pos + hdr, pos + hdr + len, 0x30)?;
+            let mut e = exts_start;
+            while e < exts_end {
+                // Extension ::= SEQUENCE { extnID OID, critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
+                let (ext_start, ext_end) = constructed(der, e, exts_end, 0x30)?;
+                let (oid_tag, oid_hdr, oid_len) = tlv(&der[ext_start..ext_end])?;
+                if oid_tag != 0x06 {
+                    return None;
+                }
+                let b = ext_start + oid_hdr + oid_len;
+                if let Some((0x01, 2, 1)) = tlv(&der[b..ext_end]) {
+                    if !matches!(der[b + 2], 0x00 | 0xff) {
+                        flags.push(b + 2);
+                    }
+                }
+                e = ext_end;
+            }
+        }
+        pos += hdr + len;
+    }
+    if flags.is_empty() {
+        return None;
+    }
+    let mut fixed = der.to_vec();
+    for i in flags {
+        fixed[i] = 0xff;
+    }
+    Some(fixed)
+}
+
+/// The `tbsCertificate` of a presented certificate, as the exact bytes its
+/// issuer signed.
+fn signed_bytes(der: &[u8]) -> Result<&[u8]> {
+    let malformed = || AttestError::MalformedCertChain("cert parse: no tbsCertificate".into());
+    let (cert_start, cert_end) = constructed(der, 0, der.len(), 0x30).ok_or_else(malformed)?;
+    let (_, hdr, len) = tlv(&der[cert_start..cert_end]).ok_or_else(malformed)?;
+    Ok(&der[cert_start..cert_start + hdr + len])
+}
+
+/// The value range of the element with tag `tag` that starts at `start` and
+/// ends by `end`, as absolute offsets.
+fn constructed(der: &[u8], start: usize, end: usize, tag: u8) -> Option<(usize, usize)> {
+    let (t, hdr, len) = tlv(der.get(start..end)?)?;
+    (t == tag).then_some((start + hdr, start + hdr + len))
+}
+
+/// The tag, header length and value length of the DER element at the start of
+/// `b`, if it fits in `b`. Only the forms an X.509 certificate uses: low tag
+/// numbers and definite lengths of up to four bytes.
+fn tlv(b: &[u8]) -> Option<(u8, usize, usize)> {
+    let tag = *b.first()?;
+    if tag & 0x1f == 0x1f {
+        return None;
+    }
+    let first = *b.get(1)? as usize;
+    let (hdr, len) = if first < 0x80 {
+        (2, first)
+    } else {
+        let n = first & 0x7f;
+        if n == 0 || n > 4 {
+            return None;
+        }
+        let len = b
+            .get(2..2 + n)?
+            .iter()
+            .fold(0usize, |l, &x| (l << 8) | x as usize);
+        (2 + n, len)
+    };
+    (b.len() >= hdr.checked_add(len)?).then_some((tag, hdr, len))
+}
+
 /// Verify an Android key-attestation certificate chain, fully offline.
 ///
 /// `chain_der[0]` is the leaf (the device key); later entries are the
@@ -415,10 +525,14 @@ fn verify_chain(
     }
     let certs: Vec<Certificate> = chain_der
         .iter()
-        .map(|d| {
-            Certificate::from_der(d)
-                .map_err(|e| AttestError::MalformedCertChain(format!("cert parse: {e}")))
-        })
+        .enumerate()
+        .map(|(i, d)| parse_chain_cert(d, i == 0))
+        .collect::<Result<_>>()?;
+    // What each certificate's issuer actually signed: the presented bytes, never
+    // a re-encoding of the parsed form.
+    let signed: Vec<&[u8]> = chain_der
+        .iter()
+        .map(|d| signed_bytes(d))
         .collect::<Result<_>>()?;
 
     // 1. Every certificate must be within its validity window right now.
@@ -450,18 +564,19 @@ fn verify_chain(
     //    is enforced by parse_key_description below, which errors if it is
     //    absent.
     let mut algorithms = Vec::with_capacity(certs.len());
-    for pair in certs.windows(2) {
+    for (i, pair) in certs.windows(2).enumerate() {
         let subject = &pair[0];
         let issuer = &pair[1];
         if has_key_attestation_extension(issuer) {
             return Err(AttestError::KeyAttestChainExtension);
         }
-        algorithms.push(verify_signed_by(subject, issuer)?);
+        algorithms.push(verify_signed_by(subject, signed[i], issuer)?);
     }
 
     // 3. Anchor: the top of the supplied chain must be, or be signed by, a pinned
     //    Google root.
-    let (top_is_root, root_alg) = anchor_to_google_root(certs.last().expect("non-empty"))?;
+    let top = certs.len() - 1;
+    let (top_is_root, root_alg) = anchor_to_google_root(&certs[top], &chain_der[top], signed[top])?;
     algorithms.extend(root_alg);
 
     // 4. Leaf: the attestation challenge and security level live in its extension.
@@ -588,11 +703,12 @@ fn has_key_attestation_extension(cert: &Certificate) -> bool {
 
 /// Returns whether `top` is itself the pinned root (`true`) or is signed by one
 /// (`false`, with the algorithm of the root's signature).
-fn anchor_to_google_root(top: &Certificate) -> Result<(bool, Option<SigAlg>)> {
-    let top_der = top
-        .to_der()
-        .map_err(|e| AttestError::MalformedCertChain(format!("top cert der: {e}")))?;
-    let top_fp = sha256(&top_der);
+fn anchor_to_google_root(
+    top: &Certificate,
+    top_der: &[u8],
+    top_signed: &[u8],
+) -> Result<(bool, Option<SigAlg>)> {
+    let top_fp = sha256(top_der);
     let roots = embedded_roots()?;
 
     // Case 1: the chain already ends at a pinned root.
@@ -602,7 +718,7 @@ fn anchor_to_google_root(top: &Certificate) -> Result<(bool, Option<SigAlg>)> {
     // Case 2: the top intermediate is signed by a pinned root.
     for (root, _) in &roots {
         if root.tbs_certificate.subject == top.tbs_certificate.issuer {
-            if let Ok(alg) = verify_signed_by(top, root) {
+            if let Ok(alg) = verify_signed_by(top, top_signed, root) {
                 return Ok((false, Some(alg)));
             }
         }
@@ -671,11 +787,11 @@ fn serial_hex(bytes: &[u8]) -> String {
 /// return its algorithm: the digest from the subject's `signatureAlgorithm`
 /// (RSA-PKCS#1 v1.5 or ECDSA, SHA-256/384) and, for ECDSA, the curve of the
 /// issuer key (P-256 or P-384). Anything else is refused.
-fn verify_signed_by(subject: &Certificate, issuer: &Certificate) -> Result<SigAlg> {
-    let tbs = subject
-        .tbs_certificate
-        .to_der()
-        .map_err(|e| AttestError::MalformedCertChain(format!("tbs der: {e}")))?;
+///
+/// `tbs` is the subject's `tbsCertificate` exactly as presented
+/// ([`signed_bytes`]). A re-encoding of the parsed form is not the same thing
+/// once a leaf has been read leniently ([`canonical_critical_flags`]).
+fn verify_signed_by(subject: &Certificate, tbs: &[u8], issuer: &Certificate) -> Result<SigAlg> {
     let sig = subject
         .signature
         .as_bytes()
@@ -683,10 +799,10 @@ fn verify_signed_by(subject: &Certificate, issuer: &Certificate) -> Result<SigAl
     let spki = &issuer.tbs_certificate.subject_public_key_info;
     let alg = link_algorithm(subject, spki)?;
     match alg {
-        SigAlg::RsaPkcs1v15Sha256 => verify_rsa(spki, &tbs, sig, false),
-        SigAlg::RsaPkcs1v15Sha384 => verify_rsa(spki, &tbs, sig, true),
-        SigAlg::EcdsaP256Sha256 | SigAlg::EcdsaP384Sha256 => verify_ecdsa(spki, &tbs, sig, false),
-        SigAlg::EcdsaP256Sha384 | SigAlg::EcdsaP384Sha384 => verify_ecdsa(spki, &tbs, sig, true),
+        SigAlg::RsaPkcs1v15Sha256 => verify_rsa(spki, tbs, sig, false),
+        SigAlg::RsaPkcs1v15Sha384 => verify_rsa(spki, tbs, sig, true),
+        SigAlg::EcdsaP256Sha256 | SigAlg::EcdsaP384Sha256 => verify_ecdsa(spki, tbs, sig, false),
+        SigAlg::EcdsaP256Sha384 | SigAlg::EcdsaP384Sha384 => verify_ecdsa(spki, tbs, sig, true),
         other => Err(AttestError::MalformedCertChain(format!(
             "unsupported chain signature algorithm {other}"
         ))),
@@ -1256,6 +1372,125 @@ fn der_len(b: &[u8]) -> Option<(usize, usize)> {
 mod tests {
     use super::*;
 
+    fn tlv_of(tag: u8, body: &[&[u8]]) -> Vec<u8> {
+        let body = body.concat();
+        let mut out = vec![tag];
+        if body.len() < 0x80 {
+            out.push(body.len() as u8);
+        } else {
+            out.extend([0x82, (body.len() >> 8) as u8, body.len() as u8]);
+        }
+        out.extend(body);
+        out
+    }
+
+    /// The shape of a certificate, enough for the TLV walk: a TBS with a serial
+    /// and an extensions block holding Key Usage (critical flag `flag`) and an
+    /// extension with no flag.
+    fn cert_shape(flag: u8) -> Vec<u8> {
+        let ku = tlv_of(
+            0x30,
+            &[
+                &[0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, flag],
+                &[0x04, 0x04, 0x03, 0x02, 0x07, 0x80],
+            ],
+        );
+        let bc = tlv_of(
+            0x30,
+            &[&[0x06, 0x03, 0x55, 0x1d, 0x13], &[0x04, 0x02, 0x30, 0x00]],
+        );
+        let exts = tlv_of(0xa3, &[&tlv_of(0x30, &[&ku, &bc])]);
+        let tbs = tlv_of(0x30, &[&[0x02, 0x01, 0x07], &exts]);
+        tlv_of(
+            0x30,
+            &[
+                &tbs,
+                &tlv_of(0x30, &[&[0x06, 0x01, 0x2a]]),
+                &[0x03, 0x02, 0x00, 0x00],
+            ],
+        )
+    }
+
+    #[test]
+    fn only_a_non_canonical_critical_flag_is_rewritten() {
+        assert_eq!(
+            canonical_critical_flags(&cert_shape(0xff)),
+            None,
+            "already DER"
+        );
+        assert_eq!(
+            canonical_critical_flags(&cert_shape(0x00)),
+            None,
+            "FALSE is left alone"
+        );
+        for flag in [0x01, 0x7f, 0xfe] {
+            assert_eq!(
+                canonical_critical_flags(&cert_shape(flag)),
+                Some(cert_shape(0xff))
+            );
+        }
+        // Not shaped like a certificate: nothing to rewrite.
+        let mut trailing = cert_shape(0x01);
+        trailing.push(0x00);
+        assert_eq!(canonical_critical_flags(&trailing), None);
+        assert_eq!(canonical_critical_flags(&cert_shape(0x01)[..20]), None);
+        assert_eq!(canonical_critical_flags(&[]), None);
+    }
+
+    #[test]
+    fn signed_bytes_are_the_tbs_as_presented() {
+        let c = cert_shape(0x01);
+        let tbs = signed_bytes(&c).unwrap();
+        assert_eq!(tbs[0], 0x30);
+        assert_eq!(&c[2..2 + tbs.len()], tbs);
+        assert!(tbs.ends_with(&[0x04, 0x02, 0x30, 0x00]));
+        assert!(signed_bytes(&[0x30, 0x05, 0x30]).is_err());
+    }
+
+    fn ber_vector(name: &str) -> Option<Vec<u8>> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("test-vectors/keyattest/ber_flag")
+            .join(name);
+        std::fs::read(p).ok()
+    }
+
+    /// A leaf whose issuer signed a `0x01` critical flag links; one whose flag
+    /// was changed to `0x01` after signing does not. Checking the signature over
+    /// a re-encoding would get both of these the wrong way round.
+    #[test]
+    fn a_lenient_leaf_is_checked_against_the_bytes_it_was_signed_as() {
+        let (Some(issuer), Some(signed), Some(unsigned)) = (
+            ber_vector("issuer.der"),
+            ber_vector("leaf_flag01_signed.der"),
+            ber_vector("leaf_flag01_unsigned.der"),
+        ) else {
+            return;
+        };
+        let issuer = parse_chain_cert(&issuer, false).unwrap();
+        for leaf in [&signed, &unsigned] {
+            assert!(
+                Certificate::from_der(leaf).is_err(),
+                "strict DER refuses the leaf"
+            );
+            assert!(
+                parse_chain_cert(leaf, false).is_err(),
+                "only the leaf is lenient"
+            );
+        }
+        let cert = parse_chain_cert(&signed, true).unwrap();
+        assert_eq!(
+            verify_signed_by(&cert, signed_bytes(&signed).unwrap(), &issuer).unwrap(),
+            SigAlg::EcdsaP256Sha256
+        );
+        let reencoded = cert.tbs_certificate.to_der().unwrap();
+        assert!(verify_signed_by(&cert, &reencoded, &issuer).is_err());
+
+        let cert = parse_chain_cert(&unsigned, true).unwrap();
+        assert!(verify_signed_by(&cert, signed_bytes(&unsigned).unwrap(), &issuer).is_err());
+        let reencoded = cert.tbs_certificate.to_der().unwrap();
+        assert!(verify_signed_by(&cert, &reencoded, &issuer).is_ok());
+    }
+
     #[test]
     fn embedded_roots_match_pins_and_self_verify() {
         // If the roots/ PEM is corrupt or swapped, either the fingerprint pin or
@@ -1266,7 +1501,9 @@ mod tests {
             assert_eq!(sha256(&der), *pin, "root fingerprint drifted from its pin");
             // A self-signed root verifies under its own key; any transcription
             // error in the PEM breaks this.
-            verify_signed_by(root, root).expect("root self-signature must verify");
+            let tbs = root.tbs_certificate.to_der().unwrap();
+            assert_eq!(signed_bytes(&der).unwrap(), tbs.as_slice());
+            verify_signed_by(root, &tbs, root).expect("root self-signature must verify");
             assert_eq!(
                 root.tbs_certificate.subject, root.tbs_certificate.issuer,
                 "root must be self-issued"

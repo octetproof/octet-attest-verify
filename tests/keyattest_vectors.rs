@@ -118,6 +118,28 @@ fn attestation_extension_on_a_non_leaf_cert_is_rejected() {
     assert_eq!(err, AttestError::KeyAttestChainExtension);
 }
 
+/// A leaf whose Key Usage `critical` flag is `0x01` (BER TRUE, not DER) is read,
+/// and its chain walks to the anchor step: the synthetic issuer cannot anchor,
+/// so `KeyAttestNotAnchored` is the furthest it can get, where strict DER
+/// stopped at `MalformedCertChain`. The same flag on an issuer is still refused.
+#[test]
+fn a_ber_critical_flag_is_read_on_the_leaf_only() {
+    let now = 1_700_000_000;
+    if let Some(chain) = read_chain("ber_flag", &["leaf_flag01_signed.der", "issuer.der"]) {
+        let err = verify_key_attestation_with(&chain, now, &no_challenge(&[]))
+            .expect_err("a synthetic issuer does not anchor");
+        assert_eq!(err, AttestError::KeyAttestNotAnchored);
+    }
+    if let Some(chain) = read_chain("ber_flag", &["leaf.der", "issuer_flag01.der"]) {
+        let err = verify_key_attestation_with(&chain, now, &no_challenge(&[]))
+            .expect_err("an issuer must be strict DER");
+        assert!(
+            matches!(err, AttestError::MalformedCertChain(ref m) if m.contains("BOOLEAN")),
+            "{err:?}"
+        );
+    }
+}
+
 /// The genuine corpus chains (subdir, files, a `now` inside every window).
 const CORPUS: &[(&str, &[&str], u64)] = &[
     ("real/sony_xperia10iii_sdk33_tee_ec", &["cert0.der", "cert1.der", "cert2.der"], 1_700_000_000),
@@ -327,4 +349,51 @@ fn chains_report_their_signature_algorithms() {
         let rsa_anchored = want.contains(&RsaPkcs1v15Sha256);
         assert_eq!(no_rsa.first_refused(&got).is_some(), rsa_anchored, "{sub}");
     }
+}
+
+/// A real StrongBox leaf whose Key Usage `critical` flag is `0x01` (BER TRUE)
+/// instead of DER's `0xFF`: an OPPO CPH2841 (Android 17, RKP, EC root), the
+/// original bytes as the device produced them. Strict DER refused the chain;
+/// it now verifies in full, verified boot included. `now` is inside the
+/// StrongBox certificate's window (2026-12-14 .. 2026-12-27).
+#[test]
+fn a_real_leaf_with_a_ber_critical_flag_verifies() {
+    const SUB: &str = "real/oppo_cph2841_sb_ec_rkp";
+    let now = 1_797_724_800; // 2026-12-20T00:00:00Z
+    let Some(chain) = read_chain(SUB, &["cert0.der", "cert1.der", "cert2.der", "cert3.der"]) else {
+        return;
+    };
+    {
+        use x509_cert::der::Decode;
+        assert!(
+            x509_cert::Certificate::from_der(&chain[0]).is_err(),
+            "the leaf is not strict DER"
+        );
+    }
+    let mut bootstrap = no_challenge(&[]);
+    bootstrap.require_verified_boot = true;
+    let r = verify_key_attestation_report(&chain, now, &bootstrap);
+    let att = r.result.expect("the chain verifies");
+    let d = r.details.expect("details");
+    assert_eq!(att.security_level, SecurityLevel::StrongBox);
+    assert_eq!(d.provisioning, Provisioning::RemotelyProvisioned);
+    assert_eq!(
+        att.root_of_trust,
+        Some(RootOfTrust { device_locked: true, verified_boot_state: VerifiedBootState::Verified })
+    );
+
+    assert_eq!(d.os_version, Some(170000));
+    assert_eq!(
+        d.signature_algorithms,
+        [
+            octet_attest_verify::sigalg::SigAlg::EcdsaP256Sha256,
+            octet_attest_verify::sigalg::SigAlg::EcdsaP256Sha256,
+            octet_attest_verify::sigalg::SigAlg::EcdsaP384Sha384,
+            octet_attest_verify::sigalg::SigAlg::EcdsaP384Sha384,
+        ]
+    );
+
+    let serial = x509_serial(&chain[1]);
+    let r = verify_key_attestation_report(&chain, now, &no_challenge(&[serial]));
+    assert_eq!(r.result.err(), Some(AttestError::AttestationRevoked));
 }
