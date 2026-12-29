@@ -1,7 +1,10 @@
 [package]
 name = "octet-attest-verify"
-version = "2.9.1"
+version = "2.10.0"
 edition = "2021"
+# The oldest Rust that builds every feature: sha2 0.11 (via rsa 0.10, feature
+# `keyattest`) needs 1.88. CI checks it (test.yml, job msrv).
+rust-version = "1.88"
 description = "Offline verification of mobile device-attestation evidence carried on an Octet LocationProof: Apple App Attest (attestation object + assertion, against Apple's static root), Android hardware key-attestation chain validation (to embedded Google roots), and a Google Play Integrity decode helper. No device-side secret or proof-creation logic."
 repository = "https://github.com/octetproof/octet-attest-verify"
 readme = "README.md"

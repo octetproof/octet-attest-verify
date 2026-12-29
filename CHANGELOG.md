@@ -4,6 +4,25 @@ All notable changes to `octet-attest-verify` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [2.10.0] - 2026-12-29
+
+A built-in deny list for the day an algorithm breaks. Verification results do
+not change.
+
+### Added
+- **`sigalg::BUILTIN_DENY`**: algorithms every `AlgPolicy` refuses, whatever an
+  operator sets. Empty today. A release that retires an algorithm adds it here,
+  so the change is one line; operator settings add to it and cannot lift it
+  (an `accept` list naming it does not bring it back).
+- Python binding 0.3.5: no API change.
+
+### Changed
+- `AlgPolicy::is_default` is false when the built-in list is not empty, so a
+  verifier reports the built-in refusal like any other.
+- **Minimum supported Rust version: 1.88**, now declared as `rust-version`.
+  It has been the effective minimum since 2.8.0, whose `rsa` 0.10 pulls in
+  `sha2` 0.11; 1.87 and older fail to build. No code change.
+
 ## [2.9.1] - 2026-12-24
 
 Android chains from devices whose leaf certificate is not strict DER now verify.
