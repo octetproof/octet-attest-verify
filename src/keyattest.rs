@@ -28,6 +28,7 @@
 
 use crate::error::{AttestError, Result};
 use crate::sigalg::SigAlg;
+use crate::trust::TrustPolicy;
 use sha2::{Digest, Sha256, Sha384};
 use x509_cert::der::{Decode, Encode};
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
@@ -241,16 +242,10 @@ const ROOT_RSA_PEM: &str = include_str!("../roots/Google_Hardware_Attestation_Ro
 const ROOT_EC_PEM: &str = include_str!("../roots/Google_Hardware_Attestation_Root_EC.pem");
 
 /// SHA-256 of the RSA-4096 root's DER (serial `F1C172A699EAF51D`).
-pub const ROOT_RSA_SHA256: [u8; 32] = [
-    0xce, 0xdb, 0x1c, 0xb6, 0xdc, 0x89, 0x6a, 0xe5, 0xec, 0x79, 0x73, 0x48, 0xbc, 0xe9, 0x28, 0x67,
-    0x53, 0xc2, 0xb3, 0x8e, 0xe7, 0x1c, 0xe0, 0xfb, 0xe3, 0x4a, 0x9a, 0x12, 0x48, 0x80, 0x0d, 0xfc,
-];
+pub const ROOT_RSA_SHA256: [u8; 32] = crate::trust::GOOGLE_RSA_ROOT_SHA256;
 
 /// SHA-256 of the ECDSA P-384 `Key Attestation CA1` root's DER.
-pub const ROOT_EC_SHA256: [u8; 32] = [
-    0x6d, 0x9d, 0xb4, 0xce, 0x6c, 0x5c, 0x0b, 0x29, 0x31, 0x66, 0xd0, 0x89, 0x86, 0xe0, 0x57, 0x74,
-    0xa8, 0x77, 0x6c, 0xeb, 0x52, 0x5d, 0x9e, 0x43, 0x29, 0x52, 0x0d, 0xe1, 0x2b, 0xa4, 0xbc, 0xc0,
-];
+pub const ROOT_EC_SHA256: [u8; 32] = crate::trust::GOOGLE_EC_ROOT_SHA256;
 
 /// Parse the embedded roots, each paired with its pinned fingerprint.
 fn embedded_roots() -> Result<Vec<(Certificate, [u8; 32])>> {
@@ -505,8 +500,29 @@ pub fn verify_key_attestation_report(
     now_unix_secs: u64,
     opts: &KeyAttestOptions,
 ) -> KeyAttestReport {
+    verify_key_attestation_report_with_policy(
+        chain_der,
+        now_unix_secs,
+        opts,
+        &TrustPolicy::default(),
+    )
+}
+
+/// [`verify_key_attestation_report`] under a [`TrustPolicy`]: once the chain
+/// itself verifies, a chain anchored to a distrusted root fails with
+/// `RootDistrusted`, and one verified with a refused algorithm (any link, up to
+/// the pinned root) with `AlgorithmRefused`. Both come with the chain's
+/// details, like the other refusals after the walk. The plain functions use
+/// [`TrustPolicy::default`], which refuses only
+/// [`BUILTIN_DENY`](crate::sigalg::BUILTIN_DENY).
+pub fn verify_key_attestation_report_with_policy(
+    chain_der: &[Vec<u8>],
+    now_unix_secs: u64,
+    opts: &KeyAttestOptions,
+    policy: &TrustPolicy,
+) -> KeyAttestReport {
     let mut details = None;
-    let result = verify_chain(chain_der, now_unix_secs, opts, &mut details);
+    let result = verify_chain(chain_der, now_unix_secs, opts, policy, &mut details);
     KeyAttestReport { result, details }
 }
 
@@ -514,6 +530,7 @@ fn verify_chain(
     chain_der: &[Vec<u8>],
     now_unix_secs: u64,
     opts: &KeyAttestOptions,
+    policy: &TrustPolicy,
     details: &mut Option<ChainDetails>,
 ) -> Result<KeyAttestation> {
     let expected_apps = opts.expected_apps;
@@ -576,8 +593,10 @@ fn verify_chain(
     // 3. Anchor: the top of the supplied chain must be, or be signed by, a pinned
     //    Google root.
     let top = certs.len() - 1;
-    let (top_is_root, root_alg) = anchor_to_google_root(&certs[top], &chain_der[top], signed[top])?;
+    let (top_is_root, root_alg, root_fp) =
+        anchor_to_google_root(&certs[top], &chain_der[top], signed[top])?;
     algorithms.extend(root_alg);
+    let used = algorithms.clone();
 
     // 4. Leaf: the attestation challenge and security level live in its extension.
     let leaf = &certs[0];
@@ -585,6 +604,8 @@ fn verify_chain(
 
     // The chain itself is verified: record what it says before any policy check.
     *details = Some(chain_details(&certs, top_is_root, &kd, algorithms));
+    policy.check_root(&root_fp)?;
+    policy.check_algorithms(&used)?;
     if let Some(expected_challenge) = opts.expected_challenge {
         if kd.challenge != expected_challenge {
             return Err(AttestError::AttestChallengeMismatch);
@@ -702,24 +723,25 @@ fn has_key_attestation_extension(cert: &Certificate) -> bool {
 }
 
 /// Returns whether `top` is itself the pinned root (`true`) or is signed by one
-/// (`false`, with the algorithm of the root's signature).
+/// (`false`, with the algorithm of the root's signature), and the pinned
+/// root's fingerprint.
 fn anchor_to_google_root(
     top: &Certificate,
     top_der: &[u8],
     top_signed: &[u8],
-) -> Result<(bool, Option<SigAlg>)> {
+) -> Result<(bool, Option<SigAlg>, [u8; 32])> {
     let top_fp = sha256(top_der);
     let roots = embedded_roots()?;
 
     // Case 1: the chain already ends at a pinned root.
     if roots.iter().any(|(_, fp)| *fp == top_fp) {
-        return Ok((true, None));
+        return Ok((true, None, top_fp));
     }
     // Case 2: the top intermediate is signed by a pinned root.
-    for (root, _) in &roots {
+    for (root, fp) in &roots {
         if root.tbs_certificate.subject == top.tbs_certificate.issuer {
             if let Ok(alg) = verify_signed_by(top, top_signed, root) {
-                return Ok((false, Some(alg)));
+                return Ok((false, Some(alg), *fp));
             }
         }
     }

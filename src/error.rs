@@ -119,6 +119,17 @@ pub enum AttestError {
     /// supplied revocation list (Google's `android.googleapis.com/attestation/status`).
     #[error("attestation key is revoked (bootstrap)")]
     AttestationRevoked,
+
+    /// The evidence verified with a signature algorithm the caller's
+    /// [`TrustPolicy`](crate::trust::TrustPolicy) refuses (or that the crate
+    /// refuses by default, [`BUILTIN_DENY`](crate::sigalg::BUILTIN_DENY)).
+    #[error("signature algorithm {0} is refused by the algorithm policy")]
+    AlgorithmRefused(crate::sigalg::SigAlg),
+
+    /// The evidence chains to a pinned root the caller's
+    /// [`TrustPolicy`](crate::trust::TrustPolicy) distrusts.
+    #[error("the evidence chains to a distrusted root")]
+    RootDistrusted,
 }
 
 /// Result of any attestation verification step.

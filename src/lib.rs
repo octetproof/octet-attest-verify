@@ -44,6 +44,7 @@ pub mod bridge;
 pub mod error;
 pub mod root;
 pub mod sigalg;
+pub mod trust;
 
 #[cfg(feature = "keyattest")]
 pub mod keyattest;

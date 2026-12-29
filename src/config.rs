@@ -24,6 +24,9 @@
 //! [algorithms]                      # optional; the default accepts everything
 //! # accept = ["ecdsa-p256-sha256", "ecdsa-p384-sha384"]   # only these
 //! deny     = ["rsa-pkcs1v15-sha384"]                     # never these
+//!
+//! [roots]                           # optional; every pinned root is trusted
+//! distrust = ["google-rsa"]         # a name, or the root's SHA-256 (hex)
 //! ```
 
 use serde::Deserialize;
@@ -41,6 +44,21 @@ pub struct Config {
     /// Accepted signature algorithms. Optional; read it with
     /// [`Config::alg_policy`].
     pub algorithms: Option<AlgorithmsConfig>,
+    /// Distrusted pinned roots. Optional; read it, with `[algorithms]`, through
+    /// [`Config::trust_policy`].
+    pub roots: Option<RootsConfig>,
+}
+
+/// The `[roots]` section. Unknown keys, and an entry that is not a pinned
+/// root, are errors when the file is loaded.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootsConfig {
+    /// Distrust these pinned roots: a name from
+    /// [`PINNED_ROOTS`](crate::trust::PINNED_ROOTS) or a SHA-256 fingerprint
+    /// of the root's DER (64 hex digits).
+    #[serde(default)]
+    pub distrust: Vec<String>,
 }
 
 /// The `[algorithms]` section: names from [`crate::sigalg::SigAlg::name`].
@@ -116,8 +134,21 @@ impl Config {
     /// Parse the config from a TOML string.
     pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
         let cfg: Config = toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        cfg.alg_policy()?;
+        cfg.trust_policy()?;
         Ok(cfg)
+    }
+
+    /// The [`TrustPolicy`](crate::trust::TrustPolicy) from `[algorithms]` and
+    /// `[roots]`; the default (only the built-in refusals) when neither is set.
+    pub fn trust_policy(&self) -> Result<crate::trust::TrustPolicy, ConfigError> {
+        let mut policy = crate::trust::TrustPolicy::default();
+        policy.algorithms = self.alg_policy()?;
+        for root in self.roots.iter().flat_map(|r| &r.distrust) {
+            policy
+                .distrust_root(root)
+                .map_err(|e| ConfigError::Parse(format!("[roots] distrust: {e}")))?;
+        }
+        Ok(policy)
     }
 
     /// The [`AlgPolicy`](crate::sigalg::AlgPolicy) from the `[algorithms]`
@@ -220,6 +251,35 @@ mod tests {
             "[algorithms]\ndeny = [\"rsa\"]\n",
             "[algorithms]\naccept = []\n",
             "[algorithms]\ndenied = [\"ed25519\"]\n",
+        ] {
+            assert!(Config::from_toml_str(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn roots_section_builds_the_trust_policy() {
+        use crate::trust::{GOOGLE_EC_ROOT_SHA256, GOOGLE_RSA_ROOT_SHA256};
+        let none = Config::from_toml_str("[app_attest]\nteam_id=\"T\"\nbundle_id=\"b\"\n").unwrap();
+        assert!(none.trust_policy().unwrap().is_default());
+
+        let ec: String = GOOGLE_EC_ROOT_SHA256
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let cfg = Config::from_toml_str(&format!(
+            "[roots]\ndistrust = [\"google-rsa\", \"{ec}\"]\n[algorithms]\ndeny = [\"ed25519\"]\n"
+        ))
+        .unwrap();
+        let p = cfg.trust_policy().unwrap();
+        assert!(p.check_root(&GOOGLE_RSA_ROOT_SHA256).is_err());
+        assert!(p.check_root(&GOOGLE_EC_ROOT_SHA256).is_err());
+        assert!(p.check_app_attest().is_ok());
+        assert!(!p.algorithms.allows(crate::sigalg::SigAlg::Ed25519));
+
+        for bad in [
+            "[roots]\ndistrust = [\"google\"]\n",
+            "[roots]\ndistrust = [\"0000000000000000000000000000000000000000000000000000000000000000\"]\n",
+            "[roots]\ndistrusted = [\"google-rsa\"]\n",
         ] {
             assert!(Config::from_toml_str(bad).is_err(), "{bad}");
         }

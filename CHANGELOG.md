@@ -4,6 +4,40 @@ All notable changes to `octet-attest-verify` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [2.11.0] - 2026-12-29
+
+Refuse an algorithm or distrust a pinned root through the crate, the wheel and
+the wasm binding. Without a policy, results are unchanged.
+
+### Added
+- **`trust::TrustPolicy`**: the signature algorithms (`AlgPolicy`) and pinned
+  roots a verifier refuses. `distrust_root` takes a root's name
+  (`apple-app-attest`, `google-rsa`, `google-ec`) or the SHA-256 of its DER;
+  anything that is not a pinned root is an error. `trust::PINNED_ROOTS` lists
+  them.
+- **`keyattest::verify_key_attestation_report_with_policy`**: once the chain
+  verifies, a chain anchored to a distrusted root fails with `RootDistrusted`
+  and one verified with a refused algorithm (any link, up to the root) with
+  `AlgorithmRefused`, both with the chain's details.
+- **`TrustPolicy::check_app_attest`**: App Attest has one root and a fixed set
+  of algorithms, so a policy either allows App Attest or refuses all of it.
+- **`[roots] distrust = [...]`** in the config file, and
+  `Config::trust_policy` (with `[algorithms]`).
+- `AttestError::AlgorithmRefused` and `AttestError::RootDistrusted`.
+- Python binding 0.4.0: `deny_algorithms`, `accept_algorithms` and
+  `distrust_roots` on every verify function; slugs `algorithm_refused` and
+  `root_distrusted`; an unknown name raises `ValueError`.
+- wasm binding 0.2.0: `denyAlgorithms`, `acceptAlgorithms` and `distrustRoots`
+  in `verifyAndroidKeyAttestation`'s options, and a new optional `options`
+  argument on `verifyAppAttestAttestation` and `verifyAppAttestAssertion`;
+  codes `algorithm_refused` and `root_distrusted`.
+
+### Changed
+- The plain verify functions apply `TrustPolicy::default()`, so they refuse
+  whatever `sigalg::BUILTIN_DENY` lists (nothing today), App Attest included.
+- `keyattest::ROOT_RSA_SHA256` and `ROOT_EC_SHA256` are now defined as
+  `trust::GOOGLE_RSA_ROOT_SHA256` and `GOOGLE_EC_ROOT_SHA256` (same values).
+
 ## [2.10.0] - 2026-12-29
 
 A built-in deny list for the day an algorithm breaks. Verification results do

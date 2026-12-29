@@ -397,3 +397,77 @@ fn a_real_leaf_with_a_ber_critical_flag_verifies() {
     let r = verify_key_attestation_report(&chain, now, &no_challenge(&[serial]));
     assert_eq!(r.result.err(), Some(AttestError::AttestationRevoked));
 }
+
+/// A [`TrustPolicy`] refuses a chain through a distrusted root, or verified with
+/// a refused algorithm, once the chain itself verifies (so the details come
+/// with the refusal); the other root, and algorithms the chain didn't use, are
+/// unaffected. The OPPO chain anchors to the EC root, akita to the RSA root.
+#[test]
+fn a_trust_policy_refuses_roots_and_algorithms() {
+    use octet_attest_verify::keyattest::verify_key_attestation_report_with_policy;
+    use octet_attest_verify::sigalg::SigAlg;
+    use octet_attest_verify::trust::TrustPolicy;
+
+    let policy = |roots: &[&str], deny: &[SigAlg]| {
+        let mut p = TrustPolicy::default();
+        for r in roots {
+            p.distrust_root(r).unwrap();
+        }
+        for a in deny {
+            p.algorithms.deny(*a);
+        }
+        p
+    };
+    let cases = [
+        (
+            "real/oppo_cph2841_sb_ec_rkp",
+            &["cert0.der", "cert1.der", "cert2.der", "cert3.der"][..],
+            1_797_724_800,
+            "google-ec",
+            "google-rsa",
+            SigAlg::EcdsaP384Sha384,
+        ),
+        (
+            CORPUS[1].0,
+            CORPUS[1].1,
+            CORPUS[1].2,
+            "google-rsa",
+            "google-ec",
+            SigAlg::RsaPkcs1v15Sha256,
+        ),
+    ];
+    for (sub, files, now, its_root, other_root, its_alg) in cases {
+        let Some(chain) = read_chain(sub, files) else {
+            continue;
+        };
+        let run = |p: &TrustPolicy| {
+            verify_key_attestation_report_with_policy(&chain, now, &no_challenge(&[]), p)
+        };
+
+        assert!(
+            run(&TrustPolicy::default()).result.is_ok(),
+            "{sub}: the default refuses nothing"
+        );
+        let r = run(&policy(&[its_root], &[]));
+        assert_eq!(r.result.err(), Some(AttestError::RootDistrusted), "{sub}");
+        assert!(
+            r.details.is_some(),
+            "{sub}: the chain verified, so its details are reported"
+        );
+        assert!(
+            run(&policy(&[other_root], &[])).result.is_ok(),
+            "{sub}: the other root"
+        );
+
+        let r = run(&policy(&[], &[its_alg]));
+        assert_eq!(
+            r.result.err(),
+            Some(AttestError::AlgorithmRefused(its_alg)),
+            "{sub}"
+        );
+        assert!(
+            run(&policy(&[], &[SigAlg::Ed25519])).result.is_ok(),
+            "{sub}: an unused algorithm"
+        );
+    }
+}

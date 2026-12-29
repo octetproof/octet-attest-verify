@@ -473,6 +473,7 @@ fn verify_attestation_cdh(
     accept_env: AcceptEnvironment,
 ) -> Result<(AttestedKey, AttestEnvironment)> {
     crate::root::verify_pin()?;
+    crate::trust::TrustPolicy::default().check_app_attest()?;
     let obj = parse_attestation_object(attestation_object)?;
 
     // Apple nonce = SHA256(authData ‖ clientDataHash).
@@ -691,6 +692,10 @@ fn verify_assertion_cdh(
     key: &AttestedKey,
 ) -> Result<u32> {
     use p256::ecdsa::signature::Verifier;
+
+    // An assertion is one P-256 signature; refuse it if the crate does.
+    crate::trust::TrustPolicy::default()
+        .check_algorithms(&[crate::sigalg::SigAlg::EcdsaP256Sha256])?;
 
     let v: ciborium::value::Value = ciborium::from_reader(assertion)
         .map_err(|e| AttestError::MalformedAttestation(format!("assertion cbor: {e}")))?;

@@ -1,6 +1,6 @@
 [package]
 name = "octet-attest-verify"
-version = "2.10.0"
+version = "2.11.0"
 edition = "2021"
 # The oldest Rust that builds every feature: sha2 0.11 (via rsa 0.10, feature
 # `keyattest`) needs 1.88. CI checks it (test.yml, job msrv).
