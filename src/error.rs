@@ -130,6 +130,16 @@ pub enum AttestError {
     /// [`TrustPolicy`](crate::trust::TrustPolicy) distrusts.
     #[error("the evidence chains to a distrusted root")]
     RootDistrusted,
+
+    /// A signature that does not verify, or whose key or signature bytes are
+    /// not a valid encoding for the algorithm (`pq::verify`).
+    #[error("{0} signature does not verify")]
+    SignatureInvalid(crate::sigalg::SigAlg),
+
+    /// The algorithm is not one this function verifies (`pq::verify` takes the
+    /// post-quantum ones only).
+    #[error("{0} is not verified here")]
+    UnsupportedAlgorithm(crate::sigalg::SigAlg),
 }
 
 /// Result of any attestation verification step.

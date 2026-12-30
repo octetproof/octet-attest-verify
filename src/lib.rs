@@ -55,4 +55,7 @@ pub mod config;
 #[cfg(feature = "playintegrity")]
 pub mod playintegrity;
 
+#[cfg(feature = "pq")]
+pub mod pq;
+
 pub use error::{AttestError, Result};

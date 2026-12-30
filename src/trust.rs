@@ -136,7 +136,16 @@ mod tests {
         for (_, fp) in PINNED_ROOTS {
             assert_eq!(p.check_root(fp), Ok(()));
         }
-        assert_eq!(p.check_algorithms(SigAlg::ALL), Ok(()));
+        let classic: Vec<SigAlg> = SigAlg::ALL
+            .iter()
+            .copied()
+            .filter(|a| !SigAlg::OPT_IN.contains(a))
+            .collect();
+        assert_eq!(p.check_algorithms(&classic), Ok(()));
+        assert_eq!(
+            p.check_algorithms(&[SigAlg::MlDsa44]),
+            Err(AttestError::AlgorithmRefused(SigAlg::MlDsa44))
+        );
     }
 
     #[test]

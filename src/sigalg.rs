@@ -39,6 +39,17 @@ pub enum SigAlg {
     /// Ed25519: transport envelopes, EdDSA JWS, transparency-log notes.
     /// Verified by `octet-verify`, not by this crate.
     Ed25519,
+    /// ML-DSA-44 (FIPS 204), pure, with a context string. Opt-in: see
+    /// [`SigAlg::OPT_IN`].
+    MlDsa44,
+    /// ML-DSA-65 (FIPS 204). Opt-in.
+    MlDsa65,
+    /// ML-DSA-87 (FIPS 204). Opt-in.
+    MlDsa87,
+    /// SLH-DSA-SHA2-128s (FIPS 205), pure, with a context string. Opt-in.
+    SlhDsaSha2_128s,
+    /// SLH-DSA-SHAKE-128s (FIPS 205). Opt-in.
+    SlhDsaShake128s,
 }
 
 impl SigAlg {
@@ -51,6 +62,23 @@ impl SigAlg {
         SigAlg::RsaPkcs1v15Sha256,
         SigAlg::RsaPkcs1v15Sha384,
         SigAlg::Ed25519,
+        SigAlg::MlDsa44,
+        SigAlg::MlDsa65,
+        SigAlg::MlDsa87,
+        SigAlg::SlhDsaSha2_128s,
+        SigAlg::SlhDsaShake128s,
+    ];
+
+    /// Algorithms no policy accepts unless its accept list names them: the
+    /// post-quantum ones, until a release makes them part of the default. A
+    /// verifier ships them before anything emits them; an operator (or a later
+    /// release) turns each on deliberately.
+    pub const OPT_IN: &'static [SigAlg] = &[
+        SigAlg::MlDsa44,
+        SigAlg::MlDsa65,
+        SigAlg::MlDsa87,
+        SigAlg::SlhDsaSha2_128s,
+        SigAlg::SlhDsaShake128s,
     ];
 
     /// The stable name, e.g. `"ecdsa-p256-sha256"`.
@@ -63,6 +91,11 @@ impl SigAlg {
             SigAlg::RsaPkcs1v15Sha256 => "rsa-pkcs1v15-sha256",
             SigAlg::RsaPkcs1v15Sha384 => "rsa-pkcs1v15-sha384",
             SigAlg::Ed25519 => "ed25519",
+            SigAlg::MlDsa44 => "ml-dsa-44",
+            SigAlg::MlDsa65 => "ml-dsa-65",
+            SigAlg::MlDsa87 => "ml-dsa-87",
+            SigAlg::SlhDsaSha2_128s => "slh-dsa-sha2-128s",
+            SigAlg::SlhDsaShake128s => "slh-dsa-shake-128s",
         }
     }
 }
@@ -99,8 +132,8 @@ pub const BUILTIN_DENY: &[SigAlg] = &[];
 
 /// Which signature algorithms a verifier accepts.
 ///
-/// An algorithm is allowed when it is in `accept` (or `accept` is unset) and
-/// not in `deny`. Every policy denies [`BUILTIN_DENY`], so
+/// An algorithm is allowed when it is not in `deny`, and it is in `accept`, or
+/// `accept` is unset and the algorithm is not [`SigAlg::OPT_IN`]. Every policy denies [`BUILTIN_DENY`], so
 /// [`AlgPolicy::default`] accepts everything else (today, everything).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlgPolicy {
@@ -173,7 +206,11 @@ impl AlgPolicy {
 
     /// Whether `alg` is allowed.
     pub fn allows(&self, alg: SigAlg) -> bool {
-        !self.deny.contains(&alg) && self.accept.as_ref().is_none_or(|a| a.contains(&alg))
+        !self.deny.contains(&alg)
+            && match &self.accept {
+                Some(accept) => accept.contains(&alg),
+                None => !SigAlg::OPT_IN.contains(&alg),
+            }
     }
 
     /// The first algorithm in `used` this policy refuses, if any.
@@ -199,16 +236,34 @@ mod tests {
     fn unknown_names_are_errors() {
         assert!("ecdsa-p256".parse::<SigAlg>().is_err());
         assert!("ED25519".parse::<SigAlg>().is_err());
-        assert!(AlgPolicy::from_names(None::<&[&str]>, &["ml-dsa-44"]).is_err());
+        assert!(AlgPolicy::from_names(None::<&[&str]>, &["ml-dsa-1024"]).is_err());
         assert!(AlgPolicy::from_names(Some(&["ed25519", "nope"]), &[] as &[&str]).is_err());
     }
 
     #[test]
-    fn default_allows_everything() {
+    fn default_allows_everything_but_the_opt_in_algorithms() {
         let p = AlgPolicy::default();
         assert!(p.is_default());
-        assert!(SigAlg::ALL.iter().all(|a| p.allows(*a)));
-        assert_eq!(p.first_refused(SigAlg::ALL), None);
+        for a in SigAlg::ALL {
+            assert_eq!(p.allows(*a), !SigAlg::OPT_IN.contains(a), "{a}");
+        }
+        assert_eq!(p.first_refused(SigAlg::ALL), Some(SigAlg::MlDsa44));
+    }
+
+    #[test]
+    fn an_opt_in_algorithm_is_accepted_only_by_name() {
+        let deny_rsa = AlgPolicy::from_names(None::<&[&str]>, &["rsa-pkcs1v15-sha256"]).unwrap();
+        assert!(
+            !deny_rsa.allows(SigAlg::MlDsa44),
+            "a deny list does not opt in"
+        );
+        let p = AlgPolicy::from_names(Some(&["ml-dsa-44", "ecdsa-p256-sha256"]), &[] as &[&str])
+            .unwrap();
+        assert!(p.allows(SigAlg::MlDsa44));
+        assert!(!p.allows(SigAlg::MlDsa65), "only the one named");
+        let p = AlgPolicy::from_names(Some(&["ml-dsa-44"]), &["ml-dsa-44"]).unwrap();
+        assert!(!p.allows(SigAlg::MlDsa44), "deny still wins");
+        assert!(SigAlg::OPT_IN.iter().all(|a| SigAlg::ALL.contains(a)));
     }
 
     #[test]

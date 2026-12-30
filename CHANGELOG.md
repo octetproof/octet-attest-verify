@@ -4,6 +4,35 @@ All notable changes to `octet-attest-verify` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [2.12.0] - 2026-12-29
+
+Post-quantum signature verifiers, dormant until named. Results for every
+algorithm verified before are unchanged.
+
+### Added
+- **Feature `pq`** (off by default): `pq::verify(policy, alg, public_key,
+  message, context, signature)` for ML-DSA-44/65/87 (FIPS 204) and
+  SLH-DSA-SHA2-128s / SLH-DSA-SHAKE-128s (FIPS 205), pure, with a context
+  string, over the raw FIPS key and signature encodings. RustCrypto `ml-dsa`
+  0.1.3 and `slh-dsa` 0.2.0; tested against NIST's ACVP sigVer vectors.
+  Nothing in the crate calls it yet.
+  With `pq`, the lockfile holds `keccak` at 0.2.2, the last that builds on
+  Rust 1.88; a fresh resolve may pick a later one that needs 1.89.
+- **`SigAlg` names** `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`,
+  `slh-dsa-sha2-128s`, `slh-dsa-shake-128s`, and **`SigAlg::OPT_IN`**: no
+  `AlgPolicy` accepts these unless its accept list names them (a deny list
+  alone does not), so `pq::verify` refuses them by default with
+  `AlgorithmRefused`.
+- `AttestError::SignatureInvalid(SigAlg)` and
+  `AttestError::UnsupportedAlgorithm(SigAlg)`; slugs `signature_invalid` and
+  `unsupported_algorithm` in the Python binding 0.4.1 and the wasm binding
+  0.2.1 (no other binding change).
+
+### Changed
+- `AlgPolicy::allows` refuses an `OPT_IN` algorithm unless the accept list
+  names it. `AlgPolicy::default().first_refused(SigAlg::ALL)` is now
+  `Some(ml-dsa-44)`; for every algorithm before 2.12.0 nothing changes.
+
 ## [2.11.0] - 2026-12-29
 
 Refuse an algorithm or distrust a pinned root through the crate, the wheel and
